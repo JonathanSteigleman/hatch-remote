@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hatch checkup</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:#100c14;color:#f3ebe4;font:17px/1.45 ui-rounded,system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 16px 40px}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:20px;margin:0 0 6px}p{margin:0 0 14px;color:#c5b9c6}
+button{font:inherit;color:inherit;min-height:48px;width:100%;border:1px solid #372d40;border-radius:14px;background:#1c1622;padding:8px 14px}
+.main{background:#f3ebe4;color:#1a1420;border:0;font-weight:600}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#msg{color:#ffb4a6;margin-top:14px}
+textarea{width:100%;height:260px;margin-top:14px;background:#1c1622;color:inherit;border:1px solid #372d40;border-radius:14px;padding:12px;font:16px/1.4 ui-monospace,monospace}
+</style>
+</head>
+<body>
+<main>
+<h1>Hatch checkup</h1>
+<section id="intro">
+  <p>This reads the Hatch’s model and firmware, then runs 7 short sound tests with the volume set to 20%. After each one, tap what you hear. It takes about 3 minutes.</p>
+  <p>Do this when nobody is sleeping nearby. It stops whatever is playing now, and leaves the sound off at the end.</p>
+  <button class="main" id="go">Connect and start</button>
+  <button id="goAll" style="margin-top:10px">Hatch not listed? Show all devices</button>
+</section>
+<section id="test" hidden><h2 id="title" role="status"></h2><p id="note"></p><div class="grid" id="answers"></div></section>
+<section id="done" hidden>
+  <h2>Checkup finished</h2><p>Copy the report and paste it into the chat with Claude. Wi-Fi names, passwords and addresses are hidden.</p>
+  <button class="main" id="copy">Copy report</button>
+</section>
+<p id="msg" role="alert"></p>
+<textarea id="report" readonly aria-label="Report" hidden></textarea>
+</main>
+<script>
+{
+const id = n => `0234000${n}-5efd-47eb-9c1a-de53f7a2b232`, SERVICE = id(0);
+const $ = i => document.getElementById(i), pause = ms => new Promise(r => setTimeout(r, ms));
+const RAIN = [10139, "Rain", "https://assets.ctfassets.net/hlsdh3zwyrtx/2K1xgB9CuO4tWuIxAOQ9p3/0d70a8f8b39d9f35c775f4e83923228f/Steady_Rain_20210412.wav"], OCEAN = [10138, "Ocean", "https://assets.ctfassets.net/hlsdh3zwyrtx/3R5xnLn3hFpC6LGyDemp2U/15bab94907d16d34aaf5ce3cf5f27624/Crashing_Ocean_Waves_20210412.wav"];
+const t0 = Date.now(), lines = ['Hatch checkup 1'];
+const log = t => { lines.push(((Date.now() - t0) / 1000).toFixed(1) + 's ' + t); $('report').value = lines.join('\n'); };
+const SECRET = /ssid|pass|psk|wifi|token|key|cert|secret|mail|mac|addr|^ip$|bssid|lat|lon|serial|thing|name/i;
+const hide = v => Array.isArray(v) ? v.map(hide) : v && typeof v === 'object'
+  ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) ? '(hidden)' : hide(x)])) : v;
+const bytes = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+function show(d) {
+  const t = new TextDecoder().decode(d).replace(/\0+$/, '');
+  if (/[^\x20-\x7e\r\n\t]/.test(t)) return d.length + ' bytes, not text';
+  try { return JSON.stringify(hide(JSON.parse(t))); } catch {}
+  return SECRET.test(t) || /([0-9a-f]{2}:){5}/i.test(t) ? t.length + ' characters (hidden)' : JSON.stringify(t.slice(0, 300));
+}
+const chars = {}; let device;
+const put = (c, b) => c.writeValueWithResponse ? c.writeValueWithResponse(b) : c.writeValue(b);
+
+async function connect(all) {
+  $('msg').textContent = '';
+  if (!navigator.bluetooth) { $('msg').textContent = 'This browser can’t use Bluetooth. Open this page in Bluefy.'; return; }
+  try {
+    const optionalServices = [SERVICE, 'device_information'];
+    device = await navigator.bluetooth.requestDevice(all ? {acceptAllDevices: true, optionalServices}
+      : {filters: [{services: [SERVICE]}, {namePrefix: 'Hatch'}, {namePrefix: 'RIOT'}, {namePrefix: 'RIoT'}], optionalServices});
+    $('intro').hidden = true; $('test').hidden = false; $('title').textContent = 'Reading the Hatch…';
+    const server = await device.gatt.connect();
+    log('Connected');
+    await inspect(server);
+    await sounds();
+  } catch (e) {
+    if (e.name === 'NotFoundError') return;
+    log('Stopped: ' + e.name + ' ' + e.message);
+    $('msg').textContent = 'The checkup stopped: ' + e.message + ' Copy the report anyway, or reload to try again.';
+  }
+  finish();
+}
+async function inspect(server) {
+  for (const [label, u] of [['Model', 'model_number_string'], ['Firmware', 'firmware_revision_string'], ['Hardware', 'hardware_revision_string'], ['Software', 'software_revision_string']]) {
+    try { const c = await (await server.getPrimaryService('device_information')).getCharacteristic(u); log(label + ': ' + show(bytes(await c.readValue()))); }
+    catch (e) { log(label + ': not available (' + e.name + ')'); }
+  }
+  const service = await server.getPrimaryService(SERVICE);
+  let list;
+  try { list = await service.getCharacteristics(); }
+  catch { list = []; for (const n of [1, 2, 3, 4]) list.push(await service.getCharacteristic(id(n))); }
+  for (const c of list) {
+    const n = c.uuid.slice(0, 8), p = c.properties || {};
+    chars[c.uuid] = c;
+    log(n + ' supports: ' + ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter(k => p[k]).join(', '));
+    if (p.read) { try { log(n + ' value: ' + show(bytes(await c.readValue()))); } catch (e) { log(n + ' read: ' + e.name); } }
+  }
+  let buf = [];
+  const listen = async (n, framed) => {
+    const c = chars[id(n)] || await service.getCharacteristic(id(n));
+    c.addEventListener('characteristicvaluechanged', e => {
+      const d = bytes(e.target.value);
+      if (!framed) return log('  text reply: ' + show(d));
+      if (d.length < 5) return log('  short JSON packet: ' + [...d]);
+      if (!d[0] && !d[1]) buf = [];
+      log('  JSON packet header ' + [...d.slice(0, 4)] + ', ' + (d.length - 4) + ' bytes');
+      buf.push(...d.slice(4));
+      if (d[3] & 0x80) { log('  JSON reply: ' + show(new Uint8Array(buf))); buf = []; }
+    });
+    await c.startNotifications();
+  };
+  await listen(2, false); await listen(4, true);
+  log('Listening for 4 seconds'); await pause(4000);
+  for (const cmd of ['GVV', 'MV']) { log('Ask version: ' + cmd); await put(chars[id(1)], new TextEncoder().encode(cmd)); await pause(1500); }
+}
+async function send(label, current, bigEndian) {
+  const raw = new TextEncoder().encode(JSON.stringify({state: {current}})), count = Math.ceil(raw.length / 76);
+  log(`${label}: ${raw.length} bytes, ${count} packet${count > 1 ? 's' : ''}`);
+  for (let i = 0; i < count; i++) {
+    const part = raw.slice(i * 76, i * 76 + 76), p = new Uint8Array(part.length + 4);
+    p[bigEndian ? 1 : 0] = i; p[3] = i === count - 1 ? 0x80 : 0; p.set(part, 4);
+    await put(chars[id(3)], p);
+  }
+}
+const STOP = {srId: 0, step: 0, playing: 'none'};
+const full = ([soundId, , url], more) => ({srId: 0, step: 0, playing: 'remote', ...more, sound: {id: soundId, url, mute: false, v: 13107, duration: 0, until: 'indefinite'}});
+const old = ([soundId, , url]) => ({playing: 'remote', step: 1, sound: {id: soundId, url, mute: false, v: 13107, until: 'indefinite'}});
+const TESTS = [
+  ['Stop only', null],
+  ['Rain, one short packet, id only', {playing: 'remote', sound: {id: RAIN[0]}}],
+  ['Rain, full, order A', full(RAIN)],
+  ['Rain, full, order B', full(RAIN), true],
+  ['Rain, full, order A, step 1', full(RAIN, {step: 1})],
+  ['Rain, version 1 message, order A', old(RAIN)],
+  ['Ocean, full, order A', full(OCEAN)]];
+async function sounds() {
+  await send('Volume 20%', {sound: {v: 13107}}); await pause(1500);
+  for (const [i, [label, current, big]] of TESTS.entries()) {
+    $('title').textContent = `Test ${i + 1} of ${TESTS.length}`; $('answers').innerHTML = '';
+    $('note').textContent = 'Listen…';
+    log('--- Test ' + (i + 1) + ': ' + label);
+    await send('Stop', STOP); await pause(2500);
+    if (current) { await send('Play', current, big); await pause(6000); }
+    $('note').textContent = 'What do you hear now?';
+    log('HEARD: ' + await new Promise(done => {
+      $('answers').innerHTML = ['Rain', 'Ocean', 'White noise', 'Birds', 'Silence', 'Something else'].map(a => `<button>${a}</button>`).join('');
+      $('answers').querySelectorAll('button').forEach(b => b.onclick = () => done(b.textContent));
+    }));
+  }
+  log('--- Final stop'); await send('Stop', STOP); await pause(2000);
+}
+function finish() { $('intro').hidden = $('test').hidden = true; $('done').hidden = $('report').hidden = false; }
+$('go').onclick = () => connect(false);
+$('goAll').onclick = () => connect(true);
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('report').value); $('copy').textContent = 'Copied'; }
+  catch { $('report').focus(); $('report').select(); $('msg').textContent = 'Press and hold the report, then choose Select All and Copy.'; }
+};
+}
+</script>
+</body>
+</html>
