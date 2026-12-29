@@ -37,7 +37,7 @@ input{font:inherit;color:inherit;width:100%;min-height:48px;background:#1c1622;b
 {
 const id = n => `0234000${n}-5efd-47eb-9c1a-de53f7a2b232`, SERVICE = id(0);
 const $ = i => document.getElementById(i), pause = ms => new Promise(r => setTimeout(r, ms));
-const lines = ['Hatch bridge 1'];
+const lines = ['Hatch bridge 2'];
 let dir = null, dirty = true, writing = false, running = false, device;
 const log = t => { lines.push(new Date().toLocaleTimeString('en-US', {hour12: false}) + ' ' + t); $('report').value = lines.slice(-80).join('\n'); $('report').scrollTop = 1e6; dirty = true; };
 const SECRET = /ssid|pass|psk|wifi|token|key|cert|secret|mail|mac|addr|^ip$|bssid|lat|lon|serial|thing|name/i;
@@ -104,14 +104,16 @@ function checkDoc(doc) {
   const v = st.current && st.current.sound && st.current.sound.v;
   if (v !== undefined && !(v >= 0 && v <= MAX_VOLUME)) return 'volume over 35%';
   const url = st.current && st.current.sound && st.current.sound.url;
-  if (url && !/^https:\/\/(assets\.ctfassets\.net|downloads\.ctfassets\.net|images\.hatchbaby\.com|jonathansteigleman\.github\.io)\//.test(url)) return 'sound address not allowed';
+  if (url && !HOST.test(url)) return 'sound address not allowed';
   return '';
 }
-const TEXT_OK = /^(SC[0-9A-F]{10}|GVV|MV)$/;
+const HOST = /^https:\/\/(assets\.ctfassets\.net|downloads\.ctfassets\.net|images\.hatchbaby\.com|jonathansteigleman\.github\.io)\//;
+// Light, version, all off, test sound, volume up to 35%, and play a sound address.
+const textOk = t => /^(SC[0-9A-F]{10}|GVV|MV|TAE|TMW)$/.test(t) || (/^TMV[0-9A-F]{2}$/.test(t) && parseInt(t.slice(3), 16) <= 35) || (/^TMP:/.test(t) && t.length < 300 && HOST.test(t.slice(4)));
 async function step(x) {
   if (x.note) log('# ' + x.note);
   if (x.text !== undefined) {
-    if (!TEXT_OK.test(x.text)) return log('REFUSED text command');
+    if (!textOk(x.text)) return log('REFUSED text command');
     log('> ' + x.text); await put(chars[id(1)], new TextEncoder().encode(x.text));
   }
   if (x.json) {
@@ -125,7 +127,11 @@ async function step(x) {
     }
   }
   if (x.wait) await pause(Math.min(x.wait, 30) * 1000);
-  if (x.ask) log('ANSWER to "' + x.ask + '": ' + await ask(x.ask, x.options || []));
+  if (x.ask) {
+    const a = await ask(x.ask, x.options || []);
+    log('ANSWER to "' + x.ask + '": ' + a);
+    if (x.endIf && a === x.endIf) return 'end';
+  }
 }
 let answer = null;
 const ask = (q, options) => new Promise(done => {
@@ -136,19 +142,20 @@ const ask = (q, options) => new Promise(done => {
 }).finally(() => { document.title = 'Hatch bridge'; });
 
 async function loop() {
-  const finished = new Set();
+  let past = ['cmd-001.json']; try { past = past.concat(JSON.parse(localStorage.getItem('bridge-done') || '[]')); } catch {}
+  const finished = new Set(past);
   running = true;
   while (running) {
     const names = [];
-    try { for await (const [name, h] of dir.entries()) if (h.kind === 'file' && /^cmd-\d+\.json$/.test(name) && !finished.has(name)) names.push(name); }
+    try { for await (const [name, h] of dir.entries()) if (h.kind === 'file' && /^test-\d+\.json$/.test(name) && !finished.has(name)) names.push(name); }
     catch (e) { log('Folder: ' + e.message); }
     for (const name of names.sort()) {
       if (!running) break;
-      finished.add(name);
+      finished.add(name); try { localStorage.setItem('bridge-done', JSON.stringify([...finished])); } catch {}
       try {
         const cmd = JSON.parse(await (await (await dir.getFileHandle(name)).getFile()).text());
         $('title').textContent = 'Running ' + (cmd.title || name); log('=== ' + name + ' ' + (cmd.title || ''));
-        for (const x of cmd.steps) { if (!running) break; await step(x); }
+        for (const x of cmd.steps) { if (!running) break; if (await step(x) === 'end') break; }
         log('=== finished ' + name);
       } catch (e) { log('=== ' + name + ' failed: ' + e.message); if (!device.gatt.connected) return lost(); }
       $('title').textContent = 'Connected. Waiting for Claude’s next test.';
