@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#100c14">
+<title>Hatch remote</title>
+<style>
+:root{color-scheme:dark;--bg:#100c14;--panel:#1c1622;--line:#372d40;--ink:#f3ebe4;--dim:#b3a6b4;--glow:255,142,62;--level:.4}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 ui-rounded,system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+main{max-width:520px;margin:auto;padding:16px 16px 40px}
+h1{font-size:20px;margin:0}h2{font-size:17px;margin:0}
+button,input,summary{font:inherit;color:inherit}
+button{min-height:48px;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:8px 14px;cursor:pointer}
+button:active{transform:scale(.97)}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#state{color:var(--dim);font-size:15px}
+.lamp{display:grid;place-items:center;height:210px}
+.lamp i{width:120px;height:150px;border-radius:60px 60px 26px 26px;background:rgba(var(--glow),calc(.15 + var(--level)*.85));box-shadow:0 0 calc(30px + 90px*var(--level)) calc(24px*var(--level)) rgba(var(--glow),calc(var(--level)*.6));transition:.3s}
+.main{display:block;width:100%;background:#f3ebe4;color:#1a1420;border:0;font-weight:600}
+section{margin-top:26px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.swatches button{display:grid;justify-items:center;gap:6px;font-size:14px;padding:10px 4px}
+.swatches b{width:28px;height:28px;border-radius:50%}
+[aria-pressed=true]{border-color:var(--ink);background:#33283d}
+label{display:block;margin-top:16px}label span{float:right;color:var(--dim)}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:rgb(var(--glow))}
+.sounds{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+#msg{min-height:24px;margin:14px 0 0;color:#ffb4a6}
+fieldset{border:0;margin:0;padding:0}fieldset:disabled{opacity:.4}
+details{margin-top:28px;color:var(--dim);font-size:15px}summary{min-height:44px;padding:10px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin:0}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Hatch remote</h1><span id="state" role="status">Not connected</span></header>
+<div class="lamp" aria-hidden="true"><i></i></div>
+<div id="connectBox">
+  <button class="main" id="connect">Connect to Hatch</button>
+  <button id="connectAll" style="width:100%;margin-top:10px">Hatch not listed? Show all devices</button>
+</div>
+<p id="msg" role="alert"></p>
+<fieldset id="controls" disabled>
+  <button class="main" id="allOff">Turn everything off</button>
+  <section>
+    <div class="row"><h2>Light</h2><button id="lightOff">Light off</button></div>
+    <div class="swatches" id="colors"></div>
+    <label>Brightness <span id="brightOut"></span><input type="range" id="bright" min="1" max="100"></label>
+  </section>
+  <section>
+    <div class="row"><h2>Sound</h2><button id="soundOff">Stop sound</button></div>
+    <label style="margin:0 0 12px">Volume <span id="volOut"></span><input type="range" id="vol" min="0" max="100"></label>
+    <div class="sounds" id="sounds"></div>
+  </section>
+</fieldset>
+<details><summary>Message log</summary><pre id="log">Commands and the Hatch's replies show here.</pre></details>
+</main>
+<script>
+{
+const id = n => `0234000${n}-5efd-47eb-9c1a-de53f7a2b232`;
+const SERVICE = id(0), TEXT_WRITE = id(1), TEXT_REPLY = id(2), JSON_WRITE = id(3), JSON_REPLY = id(4);
+const SOUNDS = [
+  [10137, "White noise", "https://assets.ctfassets.net/hlsdh3zwyrtx/2XkUiUT4vu1E69WMT3bxPo/099169855661de3b439135ad2fbd8098/003_pinknoise16.wav"],
+  [10200, "Brown noise", "https://assets.ctfassets.net/hlsdh3zwyrtx/Bqk8q7mjFcSa8B1Ovgllp/e9701ae7df057a31b89a4cd2830ef0dc/Brown_Noise_2_20210412.wav"],
+  [10138, "Ocean", "https://assets.ctfassets.net/hlsdh3zwyrtx/3R5xnLn3hFpC6LGyDemp2U/15bab94907d16d34aaf5ce3cf5f27624/Crashing_Ocean_Waves_20210412.wav"],
+  [10146, "Thunderstorm", "https://assets.ctfassets.net/hlsdh3zwyrtx/6orVWuV5mD15gNXHrBMgk4/ec9c0dab057698072870efc72d8d41fa/Thunderstorm_20210412.wav"],
+  [10139, "Rain", "https://assets.ctfassets.net/hlsdh3zwyrtx/2K1xgB9CuO4tWuIxAOQ9p3/0d70a8f8b39d9f35c775f4e83923228f/Steady_Rain_20210412.wav"],
+  [10142, "Water", "https://assets.ctfassets.net/hlsdh3zwyrtx/6SZPz15cBTaKWiXEtH2hwh/93f26a88f355bf4ca57f2a24fd6af510/002_waterstreamsmallclose16.wav"],
+  [10141, "Wind", "https://assets.ctfassets.net/hlsdh3zwyrtx/6PG39YsVGqAE8CXdUZ2LJV/e869572e1a7423c086dfcaedda33a868/006_wind16.wav"],
+  [10144, "Heartbeat", "https://assets.ctfassets.net/hlsdh3zwyrtx/2DydcI6HZ5KsqtnLWlSoNr/f2e93d60ffa12cf5fb303ed010e5df1d/001_heartbeat.wav"],
+  [10198, "Vacuum", "https://assets.ctfassets.net/hlsdh3zwyrtx/5mg3e3BtpIn0YaQfOVVNRJ/528e94cfd7232481637fd3ce7c7141f2/Industrial_Vacuum_Cleaner_20191220.wav"],
+  [10143, "Dryer", "https://assets.ctfassets.net/hlsdh3zwyrtx/4BsUei9xw0Qd1qrLOiPUCg/dc159c335c3fefa5c684b75e155eeed3/004_dryerclothes16.wav"],
+  [10145, "Fan", "https://assets.ctfassets.net/hlsdh3zwyrtx/ndDbe0uTgVEiTBukiSIVP/14aede254b6bbfcff108c18b76d75f6a/FanNoise_20191122.wav"],
+  [10082, "Forest lake", "https://downloads.ctfassets.net/hlsdh3zwyrtx/2WgzZNttwX5RK4twPtMCsS/64de4333300711282b42046020fc3aa0/Forest_Lake_20191220.wav"],
+  [10056, "Calm sea", "https://assets.ctfassets.net/hlsdh3zwyrtx/1LelwPIVm5YZle7WP42u2X/b26f1d8a35b4c083a0bb65c9e323b7a7/Calm_Sea_20191220.wav"],
+  [10148, "Crickets", "https://assets.ctfassets.net/hlsdh3zwyrtx/5X1S7xtEHyZab67wRbsEda/92f8bc6c927a384bd2262ebc6999465a/010_crickets16.wav"],
+  [10195, "Campfire lake", "https://assets.ctfassets.net/hlsdh3zwyrtx/6Gb9MNlL9VcMcUmo4jzCSv/c457b63210359467e729fe7c1d624edd/Campfire_Lake_2_20210412.wav"],
+  [10140, "Birds", "https://assets.ctfassets.net/hlsdh3zwyrtx/7zIxpw8gUhJQeI7fLaxNpz/0da0956663ac277e30886b256b1ade08/Morning_Birds_20210412.wav"],
+  [10192, "Brahms", "https://assets.ctfassets.net/hlsdh3zwyrtx/2XXRwK0Xqw1KLBr28RIkSe/ee6af976c9980823389134eeded7f07b/011_brahms16.wav"],
+  [10193, "Twinkle", "https://assets.ctfassets.net/hlsdh3zwyrtx/69qMR6Wp2hPD7gk7hSfRl5/25af4cefe997d5ba4070e71ae21e7eb3/013_twinkle16.wav"],
+  [10194, "Rock-a-bye", "https://assets.ctfassets.net/hlsdh3zwyrtx/7lY2LJerpBhO7vravoQ14J/debcf202883c61eaa384ee826dec4026/014_rockabye16.wav"]];
+// r, g, b, w: w is the lamp's separate white LED
+const COLORS = [
+  ['Red',255,0,0,0],['Amber',255,142,62,0],['Yellow',255,200,0,0],['Green',0,255,0,0],
+  ['Blue',0,0,255,0],['Purple',150,0,255,0],['Pink',255,60,140,0],['White',0,0,0,255]];
+const $ = i => document.getElementById(i);
+
+let s = {color:0, bright:25, vol:20};
+try { s = {...s, ...JSON.parse(localStorage.getItem('hatch-remote') || '{}')}; } catch {}
+if (!COLORS[s.color]) s.color = 0;
+const save = () => { try { localStorage.setItem('hatch-remote', JSON.stringify(s)); } catch {} };
+let lightOn = false, sound = null;
+
+let device, textWrite, jsonWrite, waiting = null, wasConnected = false;
+let queue = Promise.resolve();
+let bigEndian = false;   // packet numbering; switches if the Hatch refuses the first style
+
+const log = t => { const l = $('log'); if (!log.used) { l.textContent = ''; log.used = 1; }
+  l.textContent = (new Date().toLocaleTimeString() + '  ' + t + '\n' + l.textContent).slice(0, 6000); };
+const hex = n => Math.round(n).toString(16).toUpperCase().padStart(2, '0');
+const wide = (n, max) => Math.round(n / max * 65535);
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+function paint() {
+  const [, r, g, b, w] = COLORS[s.color];
+  document.documentElement.style.setProperty('--glow', w ? '255,244,230' : [r, g, b].join());
+  document.documentElement.style.setProperty('--level', lightOn ? .3 + s.bright / 143 : 0);
+  document.querySelectorAll('#colors button').forEach((x, i) => x.setAttribute('aria-pressed', lightOn && i === s.color));
+  document.querySelectorAll('#sounds button').forEach((x, i) => x.setAttribute('aria-pressed', i === sound));
+  $('bright').value = s.bright; $('brightOut').textContent = s.bright + '%';
+  $('vol').value = s.vol; $('volOut').textContent = s.vol + '%';
+}
+function online(on, text) {
+  $('controls').disabled = !on; $('connectBox').hidden = on; $('state').textContent = text;
+}
+
+/* ---- Bluetooth ---- */
+async function choose(all) {
+  $('msg').textContent = '';
+  if (!navigator.bluetooth) { $('msg').textContent = 'This browser can’t use Bluetooth. Open this page in Bluefy.'; return; }
+  try {
+    device = await navigator.bluetooth.requestDevice(all
+      ? {acceptAllDevices: true, optionalServices: [SERVICE]}
+      : {filters: [{services: [SERVICE]}, {namePrefix: 'Hatch'}, {namePrefix: 'RIOT'}, {namePrefix: 'RIoT'}], optionalServices: [SERVICE]});
+    if (!device.hatchBound) { device.addEventListener('gattserverdisconnected', dropped); device.hatchBound = true; }
+    await open();
+  } catch (e) {
+    online(false, 'Not connected'); log('Connect: ' + e.message);
+    if (e.name !== 'NotFoundError') $('msg').textContent = 'Couldn’t connect. Close nRF Connect and the Hatch app, hold the Hatch’s bottom button for 3 seconds, then try again.';
+  }
+}
+async function open() {
+  $('state').textContent = 'Connecting…';
+  const server = await device.gatt.connect();
+  const service = await server.getPrimaryService(SERVICE);
+  textWrite = await service.getCharacteristic(TEXT_WRITE);
+  jsonWrite = await service.getCharacteristic(JSON_WRITE);
+  const buf = {bytes: []};
+  for (const [uuid, framed] of [[TEXT_REPLY, false], [JSON_REPLY, true]]) {
+    const c = await service.getCharacteristic(uuid);
+    c.addEventListener('characteristicvaluechanged', e => {
+      const v = e.target.value, d = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+      if (!framed) return reply('text', d);
+      if (d.length < 5) return;
+      if (!d[0] && !d[1]) buf.bytes = [];
+      buf.bytes.push(...d.slice(4));
+      if (d[3] & 0x80) { reply('json', new Uint8Array(buf.bytes)); buf.bytes = []; }
+    });
+    await c.startNotifications();
+  }
+  wasConnected = true; online(true, 'Connected'); log('Connected');
+}
+function reply(kind, bytes) {
+  let t = new TextDecoder().decode(bytes).replace(/\0/g, '').trim();
+  if (kind === 'json') { try { const r = JSON.parse(t).result; if (r === undefined) return; t = String(r); } catch {} }
+  log('Hatch replied: ' + t);
+  if (waiting && waiting.kind === kind) waiting.done(t);
+}
+async function dropped() {
+  if (!wasConnected) return;
+  wasConnected = false; online(false, 'Reconnecting…'); log('Connection lost');
+  for (const ms of [500, 2000, 5000]) {
+    await pause(ms);
+    try { await open(); return; } catch (e) { log('Reconnect: ' + e.message); }
+  }
+  online(false, 'Not connected');
+}
+const put = (c, bytes) => c.writeValueWithResponse ? c.writeValueWithResponse(bytes) : c.writeValue(bytes);
+
+async function transmit(kind, packets, c) {
+  const answer = new Promise(done => { waiting = {kind, done}; });
+  try {
+    for (const p of packets) await put(c, p);
+    return await Promise.race([answer, pause(4000).then(() => null)]);
+  } finally { waiting = null; }
+}
+function frame(obj) {
+  const raw = new TextEncoder().encode(JSON.stringify(obj)), out = [];
+  for (let i = 0, n = 0; i < raw.length; i += 76, n++) {
+    const part = raw.slice(i, i + 76), p = new Uint8Array(part.length + 4);
+    p[bigEndian ? 1 : 0] = n; p[3] = i + 76 >= raw.length ? 0x80 : 0; p.set(part, 4); out.push(p);
+  }
+  return out;
+}
+// Runs commands one at a time. Resolves true unless the Hatch refused or the link failed.
+function run(label, job) {
+  const next = queue.then(async () => {
+    $('msg').textContent = '';
+    try {
+      const r = await job();
+      if (r === null) { log(label + ': sent, no reply'); return true; }
+      if (r === 'OK') return true;
+      $('msg').textContent = `The Hatch refused “${label}” (${r}).`; return false;
+    } catch (e) { log(label + ': ' + e.message); $('msg').textContent = `Couldn’t send “${label}”. ${e.message}`; return false; }
+  });
+  queue = next; return next;
+}
+const text = (label, cmd) => run(label, () => { log('Sent ' + cmd); return transmit('text', [new TextEncoder().encode(cmd)], textWrite); });
+const json = (label, current) => run(label, async () => {
+  log('Sent ' + label);
+  let r = await transmit('json', frame({state: {current}}), jsonWrite);
+  if (r !== 'OK') {
+    bigEndian = !bigEndian; log('Trying the other packet order');
+    const again = await transmit('json', frame({state: {current}}), jsonWrite);
+    if (again === 'OK') return again;
+    bigEndian = !bigEndian; r = r ?? again;
+  }
+  return r ?? 'no reply';
+});
+
+/* ---- Controls ---- */
+async function light() {
+  const [name, ...c] = COLORS[s.color];
+  if (await text(name + ' light', 'SC' + c.map(hex).join('') + hex(Math.max(1, s.bright / 100 * 255)))) lightOn = true;
+  save(); paint();
+}
+async function play(i) {
+  const [soundId, name, url] = SOUNDS[i], [, r, g, b, w] = COLORS[s.color];
+  const current = {playing: 'remote', step: 1, sound: {id: soundId, url, mute: false, v: wide(s.vol, 100), until: 'indefinite'}};
+  if (lightOn) current.color = {id: 9999, r: wide(r, 255), g: wide(g, 255), b: wide(b, 255), w: wide(w, 255), i: wide(s.bright, 100)};
+  if (await json(name, current)) sound = i;
+  paint();
+}
+$('colors').innerHTML = COLORS.map(([n, r, g, b, w]) => `<button><b style="background:${w ? '#fff4e6' : `rgb(${r},${g},${b})`}"></b>${n}</button>`).join('');
+$('sounds').innerHTML = SOUNDS.map(x => `<button>${x[1]}</button>`).join('');
+document.querySelectorAll('#colors button').forEach((x, i) => x.onclick = () => { s.color = i; light(); });
+document.querySelectorAll('#sounds button').forEach((x, i) => x.onclick = () => play(i));
+$('bright').oninput = e => { s.bright = +e.target.value; $('brightOut').textContent = s.bright + '%'; };
+$('bright').onchange = light;
+$('vol').oninput = e => { s.vol = +e.target.value; $('volOut').textContent = s.vol + '%'; };
+$('vol').onchange = () => { save(); text('Volume', 'TMV' + hex(s.vol)); };
+$('lightOff').onclick = async () => { if (await text('Light off', 'SC0000000000')) lightOn = false; paint(); };
+$('soundOff').onclick = async () => { if (await text('Stop sound', 'TMW')) sound = null; paint(); };
+$('allOff').onclick = async () => { if (await text('All off', 'TAE')) { lightOn = false; sound = null; } paint(); };
+$('connect').onclick = () => choose(false);
+$('connectAll').onclick = () => choose(true);
+paint();
+if (!navigator.bluetooth) $('msg').textContent = 'This browser can’t use Bluetooth. Open this page in Bluefy.';
+}
+</script>
+</body>
+</html>
