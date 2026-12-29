@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hatch bridge</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:#100c14;color:#f3ebe4;font:17px/1.45 ui-rounded,system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 16px 40px}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:20px;margin:0 0 6px}p{margin:0 0 14px;color:#c5b9c6}
+button{font:inherit;color:inherit;min-height:48px;width:100%;border:1px solid #372d40;border-radius:14px;background:#1c1622;padding:8px 14px}
+.main{background:#f3ebe4;color:#1a1420;border:0;font-weight:600}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#msg{color:#ffb4a6;margin-top:14px}
+textarea{width:100%;height:260px;margin-top:14px;background:#1c1622;color:inherit;border:1px solid #372d40;border-radius:14px;padding:12px;font:16px/1.4 ui-monospace,monospace}
+input{font:inherit;color:inherit;width:100%;min-height:48px;background:#1c1622;border:1px solid #372d40;border-radius:14px;padding:8px 14px;margin:10px 0}button:disabled{opacity:.4}section{margin-top:20px}</style>
+</head>
+<body>
+<main>
+<h1>Hatch bridge</h1>
+<p>Lets Claude test your Hatch from this computer. Claude leaves small test files in your hatch folder, this page sends them to the Hatch, and the replies are saved in the same folder.</p>
+<p>It can only change the light, sound (up to 35% volume), clock and toddler lock. Anything else is refused, and it stops when you close this page.</p>
+<button class="main" id="folder">1. Choose the hatch folder</button>
+<button class="main" id="go" style="margin-top:10px" disabled>2. Connect to the Hatch</button>
+<button id="goAll" style="margin-top:10px" disabled>Hatch not listed? Show all devices</button>
+<section><h2 id="title" role="status">Not started</h2></section>
+<section id="ask" hidden><h2 id="question"></h2><div class="grid" id="answers"></div>
+<input id="other" placeholder="Or type what happened" aria-label="Type what happened"><button id="sendOther">Send answer</button></section>
+<p id="msg" role="alert"></p>
+<button id="quit" style="margin-top:20px" disabled>Stop testing and silence the Hatch</button>
+<textarea id="report" readonly aria-label="Log"></textarea>
+</main>
+<script>
+{
+const id = n => `0234000${n}-5efd-47eb-9c1a-de53f7a2b232`, SERVICE = id(0);
+const $ = i => document.getElementById(i), pause = ms => new Promise(r => setTimeout(r, ms));
+const lines = ['Hatch bridge 1'];
+let dir = null, dirty = true, writing = false, running = false, device;
+const log = t => { lines.push(new Date().toLocaleTimeString('en-US', {hour12: false}) + ' ' + t); $('report').value = lines.slice(-80).join('\n'); $('report').scrollTop = 1e6; dirty = true; };
+const SECRET = /ssid|pass|psk|wifi|token|key|cert|secret|mail|mac|addr|^ip$|bssid|lat|lon|serial|thing|name/i;
+const hide = v => Array.isArray(v) ? v.map(hide) : v && typeof v === 'object'
+  ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) ? '(hidden)' : hide(x)])) : v;
+const bytes = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+function show(d) {
+  const t = new TextDecoder().decode(d).replace(/\0+$/, '');
+  if (/[^\x20-\x7e\r\n\t]/.test(t)) return d.length + ' bytes, not text';
+  try { return JSON.stringify(hide(JSON.parse(t))); } catch {}
+  return SECRET.test(t) || /([0-9a-f]{2}:){5}/i.test(t) ? t.length + ' characters (hidden)' : JSON.stringify(t.slice(0, 300));
+}
+const chars = {};
+const put = (c, b) => c.writeValueWithResponse ? c.writeValueWithResponse(b) : c.writeValue(b);
+
+async function save() {
+  if (!dir || !dirty || writing) return;
+  writing = true; dirty = false;
+  try { const w = await (await dir.getFileHandle('log.txt', {create: true})).createWritable(); await w.write(lines.join('\n')); await w.close(); }
+  catch (e) { dirty = true; $('msg').textContent = 'Couldn’t save the log: ' + e.message; }
+  writing = false;
+}
+setInterval(save, 1000);
+
+async function inspect(server) {
+  for (const [label, u] of [['Model', 'model_number_string'], ['Firmware', 'firmware_revision_string'], ['Hardware', 'hardware_revision_string'], ['Software', 'software_revision_string']]) {
+    try { const c = await (await server.getPrimaryService('device_information')).getCharacteristic(u); log(label + ': ' + show(bytes(await c.readValue()))); }
+    catch (e) { log(label + ': not available (' + e.name + ')'); }
+  }
+  const service = await server.getPrimaryService(SERVICE);
+  let list;
+  try { list = await service.getCharacteristics(); }
+  catch { list = []; for (const n of [1, 2, 3, 4]) list.push(await service.getCharacteristic(id(n))); }
+  for (const c of list) {
+    const n = c.uuid.slice(0, 8), p = c.properties || {};
+    chars[c.uuid] = c;
+    log(n + ' supports: ' + ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter(k => p[k]).join(', '));
+    if (p.read) { try { log(n + ' value: ' + show(bytes(await c.readValue()))); } catch (e) { log(n + ' read: ' + e.name); } }
+  }
+  let buf = [];
+  const listen = async (n, framed) => {
+    const c = chars[id(n)] || await service.getCharacteristic(id(n));
+    c.addEventListener('characteristicvaluechanged', e => {
+      const d = bytes(e.target.value);
+      if (!framed) return log('  text reply: ' + show(d));
+      if (d.length < 5) return log('  short JSON packet: ' + [...d]);
+      if (!d[0] && !d[1]) buf = [];
+      log('  JSON packet header ' + [...d.slice(0, 4)] + ', ' + (d.length - 4) + ' bytes');
+      buf.push(...d.slice(4));
+      if (d[3] & 0x80) { log('  JSON reply: ' + show(new Uint8Array(buf))); buf = []; }
+    });
+    await c.startNotifications();
+  };
+  await listen(2, false); await listen(4, true);
+  log('Listening for 4 seconds'); await pause(4000);
+}
+
+/* ---- What test files may do ---- */
+const MAX_VOLUME = 22937;
+function checkDoc(doc) {
+  const top = Object.keys(doc), st = doc.state;
+  if (top.length !== 1 || !st || typeof st !== 'object') return 'only {state: …} is allowed';
+  for (const k of Object.keys(st)) if (!['current', 'clock', 'toddlerLock'].includes(k)) return k + ' is not allowed';
+  const v = st.current && st.current.sound && st.current.sound.v;
+  if (v !== undefined && !(v >= 0 && v <= MAX_VOLUME)) return 'volume over 35%';
+  const url = st.current && st.current.sound && st.current.sound.url;
+  if (url && !/^https:\/\/(assets\.ctfassets\.net|downloads\.ctfassets\.net|images\.hatchbaby\.com|jonathansteigleman\.github\.io)\//.test(url)) return 'sound address not allowed';
+  return '';
+}
+const TEXT_OK = /^(SC[0-9A-F]{10}|GVV|MV)$/;
+async function step(x) {
+  if (x.note) log('# ' + x.note);
+  if (x.text !== undefined) {
+    if (!TEXT_OK.test(x.text)) return log('REFUSED text command');
+    log('> ' + x.text); await put(chars[id(1)], new TextEncoder().encode(x.text));
+  }
+  if (x.json) {
+    const bad = checkDoc(x.json); if (bad) return log('REFUSED: ' + bad);
+    const raw = new TextEncoder().encode(JSON.stringify(x.json)), n = Math.ceil(raw.length / 76);
+    log(`> ${JSON.stringify(x.json)} (${raw.length} bytes, ${n} packets, order ${x.order || 'A'})`);
+    for (let i = 0; i < n; i++) {
+      const part = raw.slice(i * 76, i * 76 + 76), p = new Uint8Array(part.length + 4);
+      p[x.order === 'B' ? 1 : 0] = i; p[3] = i === n - 1 ? 0x80 : 0; p.set(part, 4);
+      await put(chars[id(3)], p);
+    }
+  }
+  if (x.wait) await pause(Math.min(x.wait, 30) * 1000);
+  if (x.ask) log('ANSWER to "' + x.ask + '": ' + await ask(x.ask, x.options || []));
+}
+let answer = null;
+const ask = (q, options) => new Promise(done => {
+  answer = a => { answer = null; $('ask').hidden = true; done(a); };
+  $('question').textContent = q; $('other').value = ''; $('answers').textContent = '';
+  for (const o of options) { const b = document.createElement('button'); b.textContent = o; b.onclick = () => answer && answer(o); $('answers').append(b); }
+  $('ask').hidden = false; document.title = 'Question: Hatch bridge';
+}).finally(() => { document.title = 'Hatch bridge'; });
+
+async function loop() {
+  const finished = new Set();
+  running = true;
+  while (running) {
+    const names = [];
+    try { for await (const [name, h] of dir.entries()) if (h.kind === 'file' && /^cmd-\d+\.json$/.test(name) && !finished.has(name)) names.push(name); }
+    catch (e) { log('Folder: ' + e.message); }
+    for (const name of names.sort()) {
+      if (!running) break;
+      finished.add(name);
+      try {
+        const cmd = JSON.parse(await (await (await dir.getFileHandle(name)).getFile()).text());
+        $('title').textContent = 'Running ' + (cmd.title || name); log('=== ' + name + ' ' + (cmd.title || ''));
+        for (const x of cmd.steps) { if (!running) break; await step(x); }
+        log('=== finished ' + name);
+      } catch (e) { log('=== ' + name + ' failed: ' + e.message); if (!device.gatt.connected) return lost(); }
+      $('title').textContent = 'Connected. Waiting for Claude’s next test.';
+    }
+    await pause(1000);
+  }
+}
+function lost() { running = false; $('title').textContent = 'Connection lost'; $('go').disabled = $('goAll').disabled = false; $('msg').textContent = 'The Hatch disconnected. Move closer and connect again.'; log('Connection lost'); }
+
+$('folder').onclick = async () => {
+  $('msg').textContent = '';
+  if (!window.showDirectoryPicker || !navigator.bluetooth) { $('msg').textContent = 'Open this page in Chrome or Edge on your computer.'; return; }
+  try {
+    dir = await showDirectoryPicker({mode: 'readwrite'});
+    log('Folder: ' + dir.name); $('folder').textContent = 'Folder: ' + dir.name; $('go').disabled = $('goAll').disabled = false;
+    if (navigator.bluetooth.getAvailability && !await navigator.bluetooth.getAvailability()) { log('No Bluetooth adapter found, or it is off'); $('msg').textContent = 'This computer’s Bluetooth is off or missing.'; }
+  } catch (e) { if (e.name !== 'AbortError') $('msg').textContent = e.message; }
+};
+async function connect(all) {
+  $('msg').textContent = '';
+  try {
+    const optionalServices = [SERVICE, 'device_information'];
+    device = await navigator.bluetooth.requestDevice(all ? {acceptAllDevices: true, optionalServices}
+      : {filters: [{services: [SERVICE]}, {namePrefix: 'Hatch'}, {namePrefix: 'RIOT'}, {namePrefix: 'RIoT'}], optionalServices});
+    $('go').disabled = $('goAll').disabled = true; $('title').textContent = 'Reading the Hatch…';
+    const server = await device.gatt.connect(); log('Connected');
+    await inspect(server);
+    $('quit').disabled = false; $('title').textContent = 'Connected. Waiting for Claude’s next test.';
+    loop();
+  } catch (e) {
+    $('go').disabled = $('goAll').disabled = false; $('title').textContent = 'Not connected';
+    log('Connect: ' + e.name + ' ' + e.message);
+    if (e.name !== 'NotFoundError') $('msg').textContent = 'Couldn’t connect. Close Bluefy and the Hatch app on your phone, hold the Hatch’s bottom button for 3 seconds, then try again.';
+  }
+}
+$('go').onclick = () => connect(false); $('goAll').onclick = () => connect(true);
+$('sendOther').onclick = () => { if (answer && $('other').value.trim()) answer('(typed) ' + $('other').value.trim()); };
+$('quit').onclick = async () => {
+  running = false; if (answer) answer('(stopped)');
+  try { await step({json: {state: {current: {srId: 0, step: 0, playing: 'none'}}}, wait: 1}); await step({text: 'SC0000000000', wait: 1}); } catch {}
+  log('Stopped by you'); $('title').textContent = 'Stopped'; $('quit').disabled = true; $('go').disabled = $('goAll').disabled = false;
+  if (device.gatt.disconnect) device.gatt.disconnect();
+};
+}
+</script>
+</body>
+</html>
