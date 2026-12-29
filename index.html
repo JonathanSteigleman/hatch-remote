@@ -58,8 +58,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin:0}
     <label style="margin:0 0 12px">Volume <span id="volOut"></span><input type="range" id="vol" min="0" max="100"></label>
     <div class="sounds" id="sounds"></div>
   </section>
+  <details><summary>Wrong sound playing?</summary>
+    <p style="margin:0 0 12px">Each button should play rain. Tap them one at a time and note which ones do.</p>
+    <div class="sounds" id="tests"></div>
+  </details>
 </fieldset>
-<details><summary>Message log</summary><pre id="log">Commands and the Hatch's replies show here.</pre></details>
+<details><summary>Message log</summary><p style="margin:0 0 8px">Version 2</p><pre id="log">Commands and the Hatch's replies show here.</pre></details>
 </main>
 <script>
 {
@@ -158,7 +162,15 @@ async function open() {
 }
 function reply(kind, bytes) {
   let t = new TextDecoder().decode(bytes).replace(/\0/g, '').trim();
-  if (kind === 'json') { try { const r = JSON.parse(t).result; if (r === undefined) return; t = String(r); } catch {} }
+  if (kind === 'json') {
+    try {
+      const o = JSON.parse(t), st = o.state || o, c = (st.reported || st).current;
+      // Only the playing state is logged: other reports can hold Wi-Fi details.
+      if (c) log('Hatch reports: ' + JSON.stringify({playing: c.playing, srId: c.srId, step: c.step, sound: c.sound && c.sound.id, file: c.sound && c.sound.url && c.sound.url.split('/').pop()}));
+      if (o.result === undefined) return;
+      t = String(o.result);
+    } catch {}
+  }
   log('Hatch replied: ' + t);
   if (waiting && waiting.kind === kind) waiting.done(t);
 }
@@ -215,18 +227,44 @@ const json = (label, current) => run(label, async () => {
 });
 
 /* ---- Controls ---- */
+// Everything but the light uses the same messages as Hatch's cloud. The short TM… text
+// commands from the Restore mean something else on a Rest 2nd gen (TMW plays birds).
+const STOP = {srId: 0, step: 0, playing: 'none'};
+const lightCommand = () => { const c = COLORS[s.color].slice(1); return 'SC' + c.map(hex).join('') + hex(Math.max(1, s.bright / 100 * 255)); };
 async function light() {
-  const [name, ...c] = COLORS[s.color];
-  if (await text(name + ' light', 'SC' + c.map(hex).join('') + hex(Math.max(1, s.bright / 100 * 255)))) lightOn = true;
+  if (await text(COLORS[s.color][0] + ' light', lightCommand())) lightOn = true;
   save(); paint();
 }
+// A favorite that is still active puts its own sound back, so clear it before playing.
+async function start(label, soundPart, extra = {}) {
+  if (!await json('Clear current sound', STOP)) return false;
+  const current = {srId: 0, step: 0, playing: 'remote', ...extra,
+    sound: {...soundPart, mute: false, v: wide(s.vol, 100), duration: 0, until: 'indefinite'}};
+  if (lightOn) {
+    const [, r, g, b, w] = COLORS[s.color];
+    current.color = {id: 9999, r: wide(r, 255), g: wide(g, 255), b: wide(b, 255), w: wide(w, 255), i: wide(s.bright, 100)};
+  }
+  return json(label, current);
+}
 async function play(i) {
-  const [soundId, name, url] = SOUNDS[i], [, r, g, b, w] = COLORS[s.color];
-  const current = {playing: 'remote', step: 1, sound: {id: soundId, url, mute: false, v: wide(s.vol, 100), until: 'indefinite'}};
-  if (lightOn) current.color = {id: 9999, r: wide(r, 255), g: wide(g, 255), b: wide(b, 255), w: wide(w, 255), i: wide(s.bright, 100)};
-  if (await json(name, current)) sound = i;
+  const [soundId, name, url] = SOUNDS[i];
+  if (await start(name, {id: soundId, url})) sound = i;
   paint();
 }
+async function stopSound() {
+  if (await json('Stop sound', STOP)) { sound = null; if (lightOn) await text('Keep light on', lightCommand()); }
+  paint();
+}
+async function allOff() {
+  if (await json('All off', STOP)) { sound = null; if (await text('Light off', 'SC0000000000')) lightOn = false; }
+  paint();
+}
+const rain = SOUNDS.find(x => x[1] === 'Rain');
+const TESTS = [
+  () => start('Test 1', {id: rain[0], url: rain[2]}),
+  () => start('Test 2', {id: rain[0], url: rain[2]}, {step: 1}),
+  () => start('Test 3', {id: rain[0], url: 'https://images.hatchbaby.com/content/sounds/' + rain[2].split('/').pop()}),
+  () => start('Test 4', {id: rain[0]})];
 $('colors').innerHTML = COLORS.map(([n, r, g, b, w]) => `<button><b style="background:${w ? '#fff4e6' : `rgb(${r},${g},${b})`}"></b>${n}</button>`).join('');
 $('sounds').innerHTML = SOUNDS.map(x => `<button>${x[1]}</button>`).join('');
 document.querySelectorAll('#colors button').forEach((x, i) => x.onclick = () => { s.color = i; light(); });
@@ -234,10 +272,12 @@ document.querySelectorAll('#sounds button').forEach((x, i) => x.onclick = () => 
 $('bright').oninput = e => { s.bright = +e.target.value; $('brightOut').textContent = s.bright + '%'; };
 $('bright').onchange = light;
 $('vol').oninput = e => { s.vol = +e.target.value; $('volOut').textContent = s.vol + '%'; };
-$('vol').onchange = () => { save(); text('Volume', 'TMV' + hex(s.vol)); };
+$('vol').onchange = () => { save(); json('Volume', {sound: {v: wide(s.vol, 100)}}); };
 $('lightOff').onclick = async () => { if (await text('Light off', 'SC0000000000')) lightOn = false; paint(); };
-$('soundOff').onclick = async () => { if (await text('Stop sound', 'TMW')) sound = null; paint(); };
-$('allOff').onclick = async () => { if (await text('All off', 'TAE')) { lightOn = false; sound = null; } paint(); };
+$('soundOff').onclick = stopSound;
+$('allOff').onclick = allOff;
+$('tests').innerHTML = TESTS.map((_, i) => `<button>Test ${i + 1}</button>`).join('');
+document.querySelectorAll('#tests button').forEach((x, i) => x.onclick = async () => { sound = null; await TESTS[i](); paint(); });
 $('connect').onclick = () => choose(false);
 $('connectAll').onclick = () => choose(true);
 paint();
